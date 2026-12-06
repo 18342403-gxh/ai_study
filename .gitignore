@@ -9,6 +9,7 @@ dist/
 .nuxt/
 .output/
 .nitro/
+apps/desktop/release/
 
 # 环境变量文件（所有层级）
 .env

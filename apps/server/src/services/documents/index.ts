@@ -13,11 +13,17 @@
 import { readFile } from 'node:fs/promises'
 
 import type { DocumentKind, DocumentParser, ParsedDocument } from './types.js'
-import { detectDocumentKind, SUPPORTED_EXTENSIONS, isSupportedExtension } from './detect.js'
+import {
+  detectDocumentKind,
+  detectImageMime,
+  SUPPORTED_EXTENSIONS,
+  isSupportedExtension,
+} from './detect.js'
 import { parseDoc } from './parsers/doc.js'
 import { parseDocx } from './parsers/docx.js'
 import { parsePdf } from './parsers/pdf.js'
 import { parseText } from './parsers/text.js'
+import { parseImage } from './image.js'
 
 const PARSERS: Record<DocumentKind, DocumentParser> = {
   txt: parseText,
@@ -26,6 +32,7 @@ const PARSERS: Record<DocumentKind, DocumentParser> = {
   pdf: parsePdf,
   docx: parseDocx,
   doc: parseDoc,
+  image: parseImage,
 }
 
 const EMPTY_MESSAGE: Record<DocumentKind, string> = {
@@ -35,6 +42,7 @@ const EMPTY_MESSAGE: Record<DocumentKind, string> = {
   pdf: 'PDF 未提取到文字（可能是扫描件或图片型 PDF，需要 OCR）',
   docx: 'Word 文档没有可提取的正文',
   doc: 'Word 文档没有可提取的正文',
+  image: '未能从图片中识别出内容',
 }
 
 const stripBom = (text: string): string => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)
@@ -82,6 +90,7 @@ export const extractDocument = async (
     extension: detection.extension,
     chars: text.length,
     warnings: [...detection.warnings, ...output.warnings],
+    meta: output.meta,
   }
 }
 
@@ -93,5 +102,6 @@ export const extractTextFromBuffer = async (buffer: Buffer, filename: string): P
 export const extractTextFromFile = async (filePath: string, filename: string): Promise<string> =>
   (await extractDocument(await readFile(filePath), filename)).text
 
-export { SUPPORTED_EXTENSIONS, isSupportedExtension, detectDocumentKind }
+export { SUPPORTED_EXTENSIONS, isSupportedExtension, detectDocumentKind, detectImageMime }
 export type { DocumentKind, ParsedDocument }
+export type { ImageMime } from './detect.js'

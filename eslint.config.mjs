@@ -36,7 +36,7 @@ const VUE_GLOBALS = [
 ]
 
 const BROWSER_GLOBALS = [
-  'fetch', 'Blob', 'File', 'DragEvent', 'URL', 'URLSearchParams', 'document', 'window', 'navigator',
+  'fetch', 'Blob', 'File', 'DragEvent', 'ClipboardEvent', 'DataTransfer', 'URL', 'URLSearchParams', 'document', 'window', 'navigator',
   'confirm', 'alert', 'console', 'HTMLElement', 'HTMLDivElement', 'HTMLInputElement',
   'HTMLTextAreaElement', 'HTMLButtonElement', 'HTMLFormElement', 'HTMLAnchorElement',
   'TextDecoder', 'TextEncoder', 'FormData', 'Headers', 'Request', 'Response',
@@ -93,8 +93,8 @@ export default tseslint.config(
       // 🚫 禁止 emoji 当 UI 图标 — 项目红线
       'local-rules/no-emoji': 'error',
 
-      // 渐进式：先 warn 让现有代码过 CI，后续收紧到 error
-      'local-rules/no-cross-app-import': 'warn',
+      // 归档到 AGENTS.md 的分层红线：只允许通过 @ai-study/shared 跨 app
+      'local-rules/no-cross-app-import': 'error',
 
       'no-console': ['warn', { allow: ['warn', 'error'] }],
       'no-debugger': 'error',
@@ -178,6 +178,47 @@ export default tseslint.config(
       'react-hooks/purity': 'off',
       'no-useless-assignment': 'off',
       '@typescript-eslint/no-empty-object-type': 'off',
+    },
+  },
+
+  // ============ 结构传感器：server 的 ESM 后缀 ============
+  {
+    files: ['apps/server/**/*.ts'],
+    rules: {
+      'local-rules/no-relative-import-without-js': 'error',
+    },
+  },
+
+  // ============ 结构传感器：routes 禁止直连 db ============
+  {
+    files: ['apps/server/src/routes/**/*.ts'],
+    rules: {
+      'local-rules/no-routes-direct-db': 'error',
+    },
+  },
+  {
+    // 技术债：以下路由尚未迁移到 services 层，暂时降级为 warn。
+    // 每迁移一个就删掉一行，最终本 override 会清空并移除。
+    files: [
+      'apps/server/src/routes/documents.ts',
+      'apps/server/src/routes/chat.ts',
+      'apps/server/src/routes/extract.ts',
+      'apps/server/src/routes/entries.ts',
+      'apps/server/src/routes/kb.ts',
+      'apps/server/src/routes/rag.ts',
+      'apps/server/src/routes/sessions.ts',
+    ],
+    rules: {
+      'local-rules/no-routes-direct-db': 'warn',
+    },
+  },
+
+  // ============ 结构传感器：services 统一用 logger ============
+  {
+    files: ['apps/server/src/services/**/*.ts'],
+    ignores: ['apps/server/src/services/**/__tests__/**'],
+    rules: {
+      'no-console': ['error', { allow: ['warn', 'error'] }],
     },
   },
 )

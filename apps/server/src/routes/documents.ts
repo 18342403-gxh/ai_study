@@ -25,7 +25,11 @@ import {
   getEmbeddingsWithMeta,
   createPgVectorStore,
 } from '../services/rag/index.js'
-import { extractDocument, isSupportedExtension } from '../services/documents/index.js'
+import {
+  detectImageMime,
+  extractDocument,
+  isSupportedExtension,
+} from '../services/documents/index.js'
 import { logger } from '../services/logger.js'
 import { validate, asyncHandler, createError, requireUser } from '../middleware/index.js'
 import { extractDocumentChunks, MAX_DOC_CHUNKS } from '../services/extract/documentExtractor.js'
@@ -56,7 +60,7 @@ const uploadMetadataSchema = z
     name: z.string().min(1).max(200).optional(),
     description: z.string().max(500).optional(),
     /** 展示用文档类型（可选），用于覆盖解析器自动识别的 kind */
-    kind: z.enum(['txt', 'md', 'json', 'pdf', 'docx', 'doc']).optional(),
+    kind: z.enum(['txt', 'md', 'json', 'pdf', 'docx', 'doc', 'image']).optional(),
   })
   .optional()
 
@@ -67,9 +71,14 @@ const documentExtractSchema = z.object({
 })
 
 // ── Multer 文件上传配置 ─────────────────────────────
+/** 图片单张最大体积（默认与文档一致 10MB，可由 VISION_MAX_IMAGE_MB 覆盖） */
+const MAX_IMAGE_MB = Math.max(1, Number.parseInt(process.env.VISION_MAX_IMAGE_MB || '10', 10) || 10)
+const MAX_IMAGE_BYTES = MAX_IMAGE_MB * 1024 * 1024
+
 const upload = multer({
   dest: path.join(__dirname, '../../uploads'),
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
+  // multer 只能设置统一上限，取文档上限（10MB）与图片上限的较大值
+  limits: { fileSize: Math.max(10 * 1024 * 1024, MAX_IMAGE_BYTES) },
   fileFilter: (_req, file, cb) => {
     // busboy 默认按 latin1 解析 multipart 文件名，中文名会变乱码，这里转回 UTF-8
     file.originalname = Buffer.from(file.originalname, 'latin1').toString('utf8')
@@ -107,6 +116,10 @@ const mergeMeta = (meta: DocumentMeta | null | undefined, patch: DocumentMeta): 
 /** 把解析错误分类，前端据此给出不同提示 */
 const describeError = (error: unknown): { code: string; message: string } => {
   const message = (error as Error)?.message || '解析失败'
+  // 图片识别错误由 VisionError 自带错误码，前端据此提示「识别失败，可重试」
+  const code = (error as { code?: string })?.code
+  if (code === 'VISION_TIMEOUT') return { code, message }
+  if (code === 'VISION_FAILED') return { code, message }
   if (message.includes('超时')) return { code: 'PARSE_TIMEOUT', message }
   if (message.includes('扫描件') || message.includes('OCR')) {
     return { code: 'SCANNED_PDF', message }
@@ -179,6 +192,7 @@ const processDocument = async (
         metadata: mergeMeta(rows[0]?.metadata, {
           kind: kindOverride ?? parsed.kind,
           chars: parsed.chars,
+          ...(parsed.meta ?? {}),
           warnings: parsed.warnings,
           error: null,
           errorCode: null,
@@ -303,16 +317,37 @@ router.post(
     const displayName = (req.body?.name as string | undefined) ?? file.originalname
     const kindOverride = req.body?.kind as string | undefined
 
+    // 图片：上传时先按魔数校验真实类型，供后续鉴权读图接口使用
+    let imageMeta: DocumentMeta | null = null
+    if (kindOverride === 'image') {
+      if (file.size > MAX_IMAGE_BYTES) {
+        await unlink(file.path).catch(() => {})
+        throw createError(`图片不能超过 ${MAX_IMAGE_MB}MB`, 400, 'IMAGE_TOO_LARGE')
+      }
+      const buffer = await readFile(file.path)
+      const mime = detectImageMime(buffer)
+      if (!mime) {
+        await unlink(file.path).catch(() => {})
+        throw createError(
+          '文件内容不是有效的图片（仅支持 PNG / JPEG / WEBP / GIF，不支持 SVG）',
+          400,
+          'UNSUPPORTED_IMAGE',
+        )
+      }
+      imageMeta = { mime, bytes: file.size }
+    }
+
     await db.insert(tables.documents).values({
       id: docId,
       userId: user.id,
       libraryId: user.libraryId,
       name: displayName,
       size: file.size,
-      mimeType: path.extname(file.originalname),
+      mimeType: imageMeta ? String(imageMeta.mime) : path.extname(file.originalname),
       storagePath: file.path,
       status: 'processing',
       chunkCount: 0,
+      metadata: imageMeta ?? {},
       createdAt: now,
       updatedAt: now,
     })
@@ -342,6 +377,47 @@ router.get(
       .orderBy(desc(tables.documents.createdAt))
     logger.info('documents.route', 'GET / — 出口', { count: rows.length })
     res.json(rows.map(rowToDocument))
+  }),
+)
+
+/** GET /api/documents/:id/file — 鉴权读取原图（仅图片文档，聊天历史缩略图使用） */
+router.get(
+  '/:id/file',
+  validate({ params: docIdParamSchema }),
+  asyncHandler(async (req, res) => {
+    const user = requireUser(req)
+    const db = getDb()
+    const id = req.params.id
+
+    const rows = await db
+      .select()
+      .from(tables.documents)
+      .where(and(eq(tables.documents.id, id), eq(tables.documents.libraryId, user.libraryId)))
+      .limit(1)
+    const doc = rows[0]
+    if (!doc) throw createError(`文档 ${id} 不存在`, 404, 'DOC_NOT_FOUND')
+
+    const meta = (doc.metadata ?? {}) as DocumentMeta
+    const mime = typeof meta.mime === 'string' ? meta.mime : ''
+    if (!mime.startsWith('image/')) {
+      throw createError('该文档不是图片', 400, 'NOT_IMAGE')
+    }
+    if (!doc.storagePath) {
+      throw createError('原始文件已不存在', 404, 'SOURCE_FILE_MISSING')
+    }
+
+    let data: Buffer
+    try {
+      data = await readFile(doc.storagePath)
+    } catch {
+      throw createError('原始文件已不存在', 404, 'SOURCE_FILE_MISSING')
+    }
+
+    res.setHeader('Content-Type', mime)
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Cache-Control', 'private, max-age=86400')
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(doc.name)}`)
+    res.end(data)
   }),
 )
 

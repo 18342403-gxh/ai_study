@@ -30,6 +30,8 @@ import { estimateCostYuan } from './llm/pricing.js'
  *   understand         查询理解
  *   embedding          向量化
  *   eval               评测回归
+ *   vision             图片识别（视觉模型）
+ *   job_match          岗位匹配（画像摘要 / 检索词矩阵 / 岗位打分）
  */
 export type AiFeature =
   | 'chat_general'
@@ -38,6 +40,8 @@ export type AiFeature =
   | 'understand'
   | 'embedding'
   | 'eval'
+  | 'vision'
+  | 'job_match'
 
 export interface UsageInfo {
   feature: AiFeature

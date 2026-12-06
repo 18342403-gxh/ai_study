@@ -10,7 +10,8 @@ export const clearTestDatabase = async (): Promise<void> => {
   assertTestDatabase(process.env.DATABASE_URL ?? TEST_DATABASE_URL)
   const sql = getPgRaw()
   await sql.unsafe(`
-    TRUNCATE TABLE app.entry_embeddings, app.entries, app.chunks, app.documents,
+    TRUNCATE TABLE app.job_matches, app.job_search_runs, app.job_postings, app.job_targets,
+    app.entry_embeddings, app.entries, app.chunks, app.documents,
     app.messages, app.sessions, app.plans, app.ai_usage_logs CASCADE
   `)
 

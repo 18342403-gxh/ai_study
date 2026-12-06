@@ -37,7 +37,8 @@ export default async function globalSetup(): Promise<void> {
     const schemaSql = await readFile(new URL('../scripts/init-pg.sql', import.meta.url), 'utf8')
     await sql.unsafe(schemaSql, [], { prepare: false })
     await sql.unsafe(`
-      TRUNCATE TABLE app.entry_embeddings, app.entries, app.chunks, app.documents,
+      TRUNCATE TABLE app.job_matches, app.job_search_runs, app.job_postings, app.job_targets,
+      app.entry_embeddings, app.entries, app.chunks, app.documents,
       app.messages, app.sessions, app.plans, app.ai_usage_logs CASCADE
     `)
   } finally {

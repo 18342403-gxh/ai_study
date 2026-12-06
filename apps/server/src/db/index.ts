@@ -24,6 +24,10 @@ const REQUIRED_TABLES = [
   'plans',
   'users',
   'auth_sessions',
+  'job_targets',
+  'job_postings',
+  'job_search_runs',
+  'job_matches',
 ] as const
 
 let pgClient: ReturnType<typeof pg> | null = null
@@ -42,7 +46,7 @@ const validateSchema = async (client: ReturnType<typeof pg>): Promise<void> => {
     SELECT table_name AS "tableName"
     FROM information_schema.tables
     WHERE table_schema = 'app'
-      AND table_name IN ('documents','chunks','sessions','messages','entries','entry_embeddings','ai_usage_logs','plans','users','auth_sessions')
+      AND table_name IN ('documents','chunks','sessions','messages','entries','entry_embeddings','ai_usage_logs','plans','users','auth_sessions','job_targets','job_postings','job_search_runs','job_matches')
   `
   const existingTables = new Set(tableRows.map((row) => row.tableName))
   const missingTables = REQUIRED_TABLES.filter((table) => !existingTables.has(table))

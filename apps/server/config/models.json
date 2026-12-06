@@ -9,6 +9,8 @@
     { "provider": "zhipu", "model": "glm-4-air", "input": 0.5, "output": 0.5 },
     { "provider": "zhipu", "model": "glm-4-airx", "input": 5, "output": 5 },
     { "provider": "zhipu", "model": "glm-4-plus", "input": 50, "output": 50 },
+    { "provider": "zhipu", "model": "glm-4.6v-flash", "free": true, "input": 0, "output": 0 },
+    { "provider": "zhipu", "model": "glm-4.6v", "input": 1, "output": 3 },
     { "provider": "zhipu", "model": "embedding-3", "free": true, "input": 0, "output": 0 }
   ]
 }

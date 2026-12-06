@@ -53,6 +53,18 @@
           <Compass class="w-4 h-4 flex-shrink-0" />
           <span>学习</span>
         </NuxtLink>
+
+        <template v-if="authUser?.role === 'admin'">
+          <p class="px-4 pt-3 pb-1 text-[10px] font-medium tracking-wider text-slate-400">求职</p>
+          <NuxtLink
+            to="/jobs"
+            class="nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm text-slate-600 hover:bg-slate-100 transition-colors"
+            active-class="active bg-sidebar-active text-sidebar-activeText font-medium"
+          >
+            <Briefcase class="w-4 h-4 flex-shrink-0" />
+            <span>岗位发现</span>
+          </NuxtLink>
+        </template>
       </nav>
 
       <!-- 底部：当前账号 + 版本 -->
@@ -104,6 +116,7 @@
 <script setup lang="ts">
 import {
   BookOpen,
+  Briefcase,
   Calendar,
   Compass,
   LogOut,

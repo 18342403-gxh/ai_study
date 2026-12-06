@@ -161,12 +161,12 @@ ALTER TABLE app.ai_usage_logs ADD COLUMN IF NOT EXISTS cost DOUBLE PRECISION;
 ALTER TABLE app.ai_usage_logs DROP CONSTRAINT IF EXISTS ai_usage_logs_feature_check;
 UPDATE app.ai_usage_logs
 SET feature = CASE
-  WHEN feature IN ('chat_general','chat_with_records','extract','understand','embedding','eval') THEN feature
+  WHEN feature IN ('chat_general','chat_with_records','extract','understand','embedding','eval','vision','job_match') THEN feature
   WHEN feature = 'rag' THEN 'understand'
   ELSE 'chat_general'
 END;
 ALTER TABLE app.ai_usage_logs ADD CONSTRAINT ai_usage_logs_feature_check
-  CHECK (feature IN ('chat_general','chat_with_records','extract','understand','embedding','eval'));
+  CHECK (feature IN ('chat_general','chat_with_records','extract','understand','embedding','eval','vision','job_match'));
 CREATE INDEX IF NOT EXISTS idx_ai_usage_logs_created ON app.ai_usage_logs(created_at);
 CREATE INDEX IF NOT EXISTS idx_ai_usage_logs_feature ON app.ai_usage_logs(feature, created_at);
 
@@ -231,3 +231,98 @@ DROP TABLE IF EXISTS app.generator_files;
 DROP TABLE IF EXISTS app.generator_sessions;
 DROP TABLE IF EXISTS app.tool_calls;
 DROP TABLE IF EXISTS app.agent_states;
+
+-- ── 岗位发现（阶段 1：数据与匹配） ───────────────────
+
+CREATE TABLE IF NOT EXISTS app.job_targets (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id VARCHAR(64) NOT NULL,
+  library_id VARCHAR(64) NOT NULL,
+  title VARCHAR(128) NOT NULL,
+  aliases JSONB NOT NULL DEFAULT '[]'::jsonb,
+  cities JSONB NOT NULL DEFAULT '[]'::jsonb,
+  salary_min INT,
+  salary_max INT,
+  years_min INT,
+  years_max INT,
+  industries JSONB NOT NULL DEFAULT '[]'::jsonb,
+  excludes JSONB NOT NULL DEFAULT '[]'::jsonb,
+  -- 活跃范围：当前只保留 today（now/today）；3d/week 预留，暂不参与默认列表
+  active_scope VARCHAR(16) NOT NULL DEFAULT 'today'
+    CHECK (active_scope IN ('today','3d','week')),
+  max_pages INT NOT NULL DEFAULT 5 CHECK (max_pages BETWEEN 1 AND 5),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_job_targets_library ON app.job_targets(library_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS app.job_postings (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  platform VARCHAR(16) NOT NULL DEFAULT 'boss',
+  external_id VARCHAR(128) NOT NULL,
+  title VARCHAR(256) NOT NULL,
+  company VARCHAR(256) NOT NULL DEFAULT '',
+  company_size VARCHAR(64),
+  industry VARCHAR(128),
+  salary_desc VARCHAR(64),
+  city VARCHAR(64),
+  district VARCHAR(64),
+  experience VARCHAR(64),
+  education VARCHAR(64),
+  skills JSONB NOT NULL DEFAULT '[]'::jsonb,
+  jd_text TEXT NOT NULL DEFAULT '',
+  active_label VARCHAR(32),
+  active_level VARCHAR(16) NOT NULL DEFAULT 'unknown'
+    CHECK (active_level IN ('now','today','three_days','week','month','stale','unknown')),
+  publisher VARCHAR(128),
+  url TEXT,
+  seen_count INTEGER NOT NULL DEFAULT 1,
+  first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  raw JSONB,
+  UNIQUE (platform, external_id)
+);
+CREATE INDEX IF NOT EXISTS idx_job_postings_active ON app.job_postings(active_level, last_seen_at DESC);
+CREATE INDEX IF NOT EXISTS idx_job_postings_city ON app.job_postings(city, last_seen_at DESC);
+
+CREATE TABLE IF NOT EXISTS app.job_search_runs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id VARCHAR(64) NOT NULL,
+  library_id VARCHAR(64) NOT NULL,
+  target_id UUID NOT NULL REFERENCES app.job_targets(id) ON DELETE CASCADE,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending','running','done','failed')),
+  page_total INT NOT NULL DEFAULT 0,
+  page_done INT NOT NULL DEFAULT 0,
+  collected INT NOT NULL DEFAULT 0,
+  inserted INT NOT NULL DEFAULT 0,
+  updated INT NOT NULL DEFAULT 0,
+  error TEXT,
+  started_at TIMESTAMPTZ,
+  finished_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_job_runs_library ON app.job_search_runs(library_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_job_runs_target ON app.job_search_runs(target_id, status);
+
+CREATE TABLE IF NOT EXISTS app.job_matches (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id VARCHAR(64) NOT NULL,
+  library_id VARCHAR(64) NOT NULL,
+  target_id UUID NOT NULL REFERENCES app.job_targets(id) ON DELETE CASCADE,
+  posting_id UUID NOT NULL REFERENCES app.job_postings(id) ON DELETE CASCADE,
+  score REAL NOT NULL DEFAULT 0,
+  hard_match JSONB NOT NULL DEFAULT '{}'::jsonb,
+  transferable JSONB NOT NULL DEFAULT '[]'::jsonb,
+  gaps JSONB NOT NULL DEFAULT '[]'::jsonb,
+  reason TEXT NOT NULL DEFAULT '',
+  match_failed BOOLEAN NOT NULL DEFAULT FALSE,
+  status VARCHAR(16) NOT NULL DEFAULT 'new'
+    CHECK (status IN ('new','shortlisted','applied','ignored')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (target_id, posting_id)
+);
+CREATE INDEX IF NOT EXISTS idx_job_matches_target ON app.job_matches(target_id, score DESC);
+CREATE INDEX IF NOT EXISTS idx_job_matches_library ON app.job_matches(library_id, status);

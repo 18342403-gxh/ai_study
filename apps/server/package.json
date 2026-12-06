@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "eval": "tsx tests/eval/run.ts",
+    "eval:jobs": "tsx tests/eval/jobs/run.ts",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:db-wrap": "node scripts/test-db-wrap.mjs",

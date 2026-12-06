@@ -37,12 +37,14 @@ import {
 import path from 'node:path'
 import fs from 'node:fs'
 import type { ChildProcess } from 'node:child_process'
-import { DESKTOP, SERVER } from '../shared/ipc-channels.js'
+import { DESKTOP, JOBS, SERVER } from '../shared/ipc-channels.js'
+import type { JobCollectorState } from '../shared/jobs.js'
 import { spawnServer } from './spawnServer.js'
 import { spawnGenerator } from './spawnGenerator.js'
 import { waitForPort, waitForJsonEndpoint } from './waitForPort.js'
 import { gracefulShutdown } from './lifecycle.js'
 import { applyBounds, bindAutoSave, saveBounds } from './windowState.js'
+import { JobCollector } from './jobs/collector.js'
 
 // ── 状态 ──────────────────────────────────────────────
 let mainWindow: BrowserWindow | null = null
@@ -50,6 +52,7 @@ let splashWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let serverProc: ChildProcess | null = null
 let generatorProc: ChildProcess | null = null
+let jobCollector: JobCollector | null = null
 let serverUrl = process.env.SERVER_URL || 'http://localhost:3001'
 let generatorUrl = process.env.GENERATOR_URL || 'http://localhost:3003'
 
@@ -398,6 +401,21 @@ function createMenu(): void {
 
 // ── IPC Handlers ──────────────────────────────────────
 
+/** 岗位采集器单例：状态变化推送到主窗口渲染进程 */
+function getJobCollector(): JobCollector {
+  if (!jobCollector) {
+    jobCollector = new JobCollector({
+      serverUrl: () => serverUrl,
+      onStatus: (state: JobCollectorState) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(JOBS.STATUS, state)
+        }
+      },
+    })
+  }
+  return jobCollector
+}
+
 function registerIpcHandlers() {
   ipcMain.handle(DESKTOP.CHOOSE_DIRECTORY, async () => {
     const result = await dialog.showOpenDialog(mainWindow!, { properties: ['openDirectory'] })
@@ -468,6 +486,17 @@ function registerIpcHandlers() {
     console.log('[electron] 文件拖拽 →', filePaths)
     mainWindow?.webContents.send(DESKTOP.FILE_DROPPED, filePaths)
   })
+
+  // ── 岗位采集（BOSS 直聘） ──────────────────────────
+  ipcMain.handle(JOBS.START_SEARCH, async (_evt, options) => getJobCollector().start(options))
+
+  ipcMain.handle(JOBS.STOP_SEARCH, async () => getJobCollector().stop())
+
+  ipcMain.handle(JOBS.OPEN_LOGIN, async () => getJobCollector().openLogin())
+
+  ipcMain.handle(JOBS.RESUME, async () => getJobCollector().resume())
+
+  ipcMain.handle(JOBS.GET_STATE, async () => getJobCollector().getState())
 }
 
 // ── 窗口创建 ──────────────────────────────────────────
@@ -708,6 +737,8 @@ app.on('before-quit', async () => {
   console.log('[electron] before-quit，开始清理...')
   isQuitting = true
   unregisterGlobalShortcuts()
+  // 停止岗位采集并销毁采集窗口
+  jobCollector?.dispose()
   // 确保 splash 也被销毁
   if (splashWindow && !splashWindow.isDestroyed()) {
     splashWindow.destroy()

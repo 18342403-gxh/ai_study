@@ -1,0 +1,7 @@
+# 构建产物与依赖目录不参与格式检查
+node_modules/
+**/dist/
+**/.output/
+**/.nuxt/
+**/release/
+**/coverage/

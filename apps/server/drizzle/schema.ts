@@ -16,12 +16,14 @@ import {
   integer,
   real,
   doublePrecision,
+  boolean,
   jsonb,
   timestamp,
   vector,
   check,
   foreignKey,
   index,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 
@@ -210,7 +212,7 @@ export const aiUsageLogs = app.table(
   (t) => ({
     featureCheck: check(
       'ai_usage_logs_feature_check',
-      sql`${t.feature} IN ('chat_general','chat_with_records','extract','understand','embedding','eval')`,
+      sql`${t.feature} IN ('chat_general','chat_with_records','extract','understand','embedding','eval','vision','job_match')`,
     ),
     idxCreated: index('idx_ai_usage_logs_created').on(t.createdAt),
     idxFeature: index('idx_ai_usage_logs_feature').on(t.feature, t.createdAt),
@@ -311,5 +313,159 @@ export const authSessions = app.table(
     userFk: foreignKey({ columns: [t.userId], foreignColumns: [users.id] }).onDelete('cascade'),
     idxUser: index('idx_auth_sessions_user').on(t.userId),
     idxExpires: index('idx_auth_sessions_expires').on(t.expiresAt),
+  }),
+)
+
+// ─────────────────────────────────────────
+// 11. job_targets — 求职目标与硬性条件
+// ─────────────────────────────────────────
+export const jobTargets = app.table(
+  'job_targets',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: varchar('user_id', { length: 64 }).notNull(),
+    libraryId: varchar('library_id', { length: 64 }).notNull(),
+    title: varchar('title', { length: 128 }).notNull(),
+    /** 同义 / 相邻岗位 */
+    aliases: jsonb('aliases').$type<string[]>().notNull().default([]),
+    cities: jsonb('cities').$type<string[]>().notNull().default([]),
+    salaryMin: integer('salary_min'),
+    salaryMax: integer('salary_max'),
+    yearsMin: integer('years_min'),
+    yearsMax: integer('years_max'),
+    industries: jsonb('industries').$type<string[]>().notNull().default([]),
+    /** 外包 / 驻场 / 排除行业等关键词 */
+    excludes: jsonb('excludes').$type<string[]>().notNull().default([]),
+    /** 活跃范围：当前只保留 today（now/today）；3d/week 预留 */
+    activeScope: varchar('active_scope', { length: 16 }).notNull().default('today'),
+    maxPages: integer('max_pages').notNull().default(5),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    activeScopeCheck: check(
+      'job_targets_active_scope_check',
+      sql`${t.activeScope} IN ('today','3d','week')`,
+    ),
+    maxPagesCheck: check('job_targets_max_pages_check', sql`${t.maxPages} BETWEEN 1 AND 5`),
+    idxLibrary: index('idx_job_targets_library').on(t.libraryId, t.updatedAt),
+  }),
+)
+
+// ─────────────────────────────────────────
+// 12. job_postings — 岗位池（按平台 + 外部 ID 去重）
+// ─────────────────────────────────────────
+export const jobPostings = app.table(
+  'job_postings',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    platform: varchar('platform', { length: 16 }).notNull().default('boss'),
+    externalId: varchar('external_id', { length: 128 }).notNull(),
+    title: varchar('title', { length: 256 }).notNull(),
+    company: varchar('company', { length: 256 }).notNull().default(''),
+    companySize: varchar('company_size', { length: 64 }),
+    industry: varchar('industry', { length: 128 }),
+    salaryDesc: varchar('salary_desc', { length: 64 }),
+    city: varchar('city', { length: 64 }),
+    district: varchar('district', { length: 64 }),
+    experience: varchar('experience', { length: 64 }),
+    education: varchar('education', { length: 64 }),
+    skills: jsonb('skills').$type<string[]>().notNull().default([]),
+    jdText: text('jd_text').notNull().default(''),
+    /** 原始活跃文案：今日活跃 / 3日内活跃 */
+    activeLabel: varchar('active_label', { length: 32 }),
+    activeLevel: varchar('active_level', { length: 16 }).notNull().default('unknown'),
+    publisher: varchar('publisher', { length: 128 }),
+    url: text('url'),
+    seenCount: integer('seen_count').notNull().default(1),
+    firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    raw: jsonb('raw').$type<Record<string, unknown>>(),
+  },
+  (t) => ({
+    activeLevelCheck: check(
+      'job_postings_active_level_check',
+      sql`${t.activeLevel} IN ('now','today','three_days','week','month','stale','unknown')`,
+    ),
+    uqExternal: uniqueIndex('job_postings_platform_external_id_key').on(t.platform, t.externalId),
+    idxActive: index('idx_job_postings_active').on(t.activeLevel, t.lastSeenAt),
+    idxCity: index('idx_job_postings_city').on(t.city, t.lastSeenAt),
+  }),
+)
+
+// ─────────────────────────────────────────
+// 13. job_search_runs — 单次采集任务状态
+// ─────────────────────────────────────────
+export const jobSearchRuns = app.table(
+  'job_search_runs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: varchar('user_id', { length: 64 }).notNull(),
+    libraryId: varchar('library_id', { length: 64 }).notNull(),
+    targetId: uuid('target_id').notNull(),
+    status: varchar('status', { length: 16 }).notNull().default('pending'),
+    pageTotal: integer('page_total').notNull().default(0),
+    pageDone: integer('page_done').notNull().default(0),
+    collected: integer('collected').notNull().default(0),
+    inserted: integer('inserted').notNull().default(0),
+    updated: integer('updated').notNull().default(0),
+    error: text('error'),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    targetFk: foreignKey({ columns: [t.targetId], foreignColumns: [jobTargets.id] }).onDelete(
+      'cascade',
+    ),
+    statusCheck: check(
+      'job_search_runs_status_check',
+      sql`${t.status} IN ('pending','running','done','failed')`,
+    ),
+    idxLibrary: index('idx_job_runs_library').on(t.libraryId, t.createdAt),
+    idxTarget: index('idx_job_runs_target').on(t.targetId, t.status),
+  }),
+)
+
+// ─────────────────────────────────────────
+// 14. job_matches — 匹配结果与投递状态
+// ─────────────────────────────────────────
+export const jobMatches = app.table(
+  'job_matches',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: varchar('user_id', { length: 64 }).notNull(),
+    libraryId: varchar('library_id', { length: 64 }).notNull(),
+    targetId: uuid('target_id').notNull(),
+    postingId: uuid('posting_id').notNull(),
+    score: real('score').notNull().default(0),
+    /** 年限/学历/城市/薪资/排除项是否满足 */
+    hardMatch: jsonb('hard_match').$type<Record<string, boolean>>().notNull().default({}),
+    transferable: jsonb('transferable').$type<string[]>().notNull().default([]),
+    gaps: jsonb('gaps').$type<string[]>().notNull().default([]),
+    reason: text('reason').notNull().default(''),
+    matchFailed: boolean('match_failed').notNull().default(false),
+    status: varchar('status', { length: 16 }).notNull().default('new'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    targetFk: foreignKey({ columns: [t.targetId], foreignColumns: [jobTargets.id] }).onDelete(
+      'cascade',
+    ),
+    postingFk: foreignKey({ columns: [t.postingId], foreignColumns: [jobPostings.id] }).onDelete(
+      'cascade',
+    ),
+    statusCheck: check(
+      'job_matches_status_check',
+      sql`${t.status} IN ('new','shortlisted','applied','ignored')`,
+    ),
+    uqTargetPosting: uniqueIndex('job_matches_target_id_posting_id_key').on(
+      t.targetId,
+      t.postingId,
+    ),
+    idxTarget: index('idx_job_matches_target').on(t.targetId, t.score),
+    idxLibrary: index('idx_job_matches_library').on(t.libraryId, t.status),
   }),
 )

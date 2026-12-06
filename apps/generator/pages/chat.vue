@@ -12,7 +12,7 @@
     >
       <div class="text-center">
         <Upload class="w-8 h-8 text-primary-500 mx-auto mb-2" />
-        <p class="text-sm text-primary-600 font-medium">松手即可上传到资料库</p>
+        <p class="text-sm text-primary-600 font-medium">松手即可上传图片或资料</p>
       </div>
     </div>
 
@@ -124,13 +124,41 @@
             v-if="message.role === 'user'"
             class="max-w-[72%] bg-primary-500 text-white text-sm rounded-2xl rounded-br-md px-3.5 py-2.5 leading-6"
           >
-            <div v-if="message.attachment" class="flex items-center gap-2">
-              <FileText class="w-4 h-4 flex-shrink-0 opacity-90" />
-              <span class="truncate">{{ message.attachment.name }}</span>
-              <span class="text-[11px] opacity-70 flex-shrink-0">{{
-                message.attachment.sizeLabel
-              }}</span>
-            </div>
+            <template v-if="message.attachment">
+              <div v-if="message.attachment.kind === 'image'" class="space-y-1">
+                <img
+                  :src="attachmentSrc(message.attachment)"
+                  alt=""
+                  class="max-h-48 max-w-full rounded-lg object-cover cursor-zoom-in"
+                  @click="openAttachment(message.attachment)"
+                />
+                <p
+                  v-if="message.attachment.uploadStatus === 'uploading'"
+                  class="flex items-center gap-1 text-[11px] text-white/70"
+                >
+                  <Loader2 class="w-3 h-3 animate-spin" /> 上传中…
+                </p>
+                <p
+                  v-else-if="message.attachment.uploadStatus === 'processing'"
+                  class="flex items-center gap-1 text-[11px] text-white/70"
+                >
+                  <Loader2 class="w-3 h-3 animate-spin" /> 图片识别中…
+                </p>
+                <p
+                  v-else-if="message.attachment.uploadStatus === 'failed'"
+                  class="text-[11px] text-red-100"
+                >
+                  图片识别失败
+                </p>
+              </div>
+              <div v-else class="flex items-center gap-2">
+                <FileText class="w-4 h-4 flex-shrink-0 opacity-90" />
+                <span class="truncate">{{ message.attachment.name }}</span>
+                <span class="text-[11px] opacity-70 flex-shrink-0">{{
+                  message.attachment.sizeLabel
+                }}</span>
+              </div>
+            </template>
             <p v-if="message.content" class="whitespace-pre-wrap">{{ message.content }}</p>
           </div>
 
@@ -322,9 +350,10 @@
                       <FileUp class="w-4 h-4 text-primary-500" />
                     </span>
                     <span>
-                      <span class="block text-sm text-slate-700">上传文件</span>
+                      <span class="block text-sm text-slate-700">上传文件 / 图片</span>
                       <span class="block text-[11px] text-slate-400"
-                        >.txt / .md / .json / .pdf / .doc / .docx</span
+                        >文档 .txt / .md / .json / .pdf / .doc / .docx，图片 .png / .jpg / .webp /
+                        .gif</span
                       >
                     </span>
                   </button>
@@ -422,6 +451,7 @@
             "
             class="flex-1 text-sm text-slate-800 resize-none focus:outline-none leading-6 max-h-36 bg-transparent py-1.5"
             @input="autoGrow"
+            @paste="onPaste"
             @keydown.enter.exact.prevent="send"
           />
           <button
@@ -443,12 +473,12 @@
           ref="fileInputEl"
           type="file"
           multiple
-          accept=".txt,.md,.json,.pdf,.doc,.docx"
+          :accept="FILE_INPUT_ACCEPT"
           class="hidden"
           @change="onFileSelect"
         />
         <p class="mt-1.5 text-center text-[10px] text-slate-400">
-          支持 .txt / .md / .json / .pdf / .doc / .docx
+          支持图片 {{ IMAGE_EXT_HINT }}（可粘贴）、文档 .txt / .md / .json / .pdf / .doc / .docx
         </p>
       </div>
     </footer>
@@ -496,6 +526,12 @@ import {
   type SessionSummary,
 } from '~/utils/api'
 import { citationFromEvent, renderAnswer } from '~/utils/markdown'
+import {
+  IMAGE_ACCEPT,
+  IMAGE_EXT_HINT,
+  isImageFile,
+  useImageUpload,
+} from '~/composables/useImageUpload'
 
 type CardState = 'pending' | 'confirmed' | 'ignored' | 'editing'
 
@@ -512,11 +548,27 @@ interface UploadChip {
   status: 'uploading' | 'done' | 'error'
 }
 
+type AttachmentStatus = 'uploading' | 'processing' | 'ready' | 'failed'
+
+interface UiAttachment {
+  /** image = 图片气泡；file = 文档附件（含历史里的「上传文档」） */
+  kind?: 'image' | 'file'
+  name: string
+  sizeLabel: string
+  /** 图片对应的文档 id，刷新后用它请求 /api/documents/:id/file */
+  documentId?: string
+  /** 本地预览地址（blob:），上传成功后仍可继续显示 */
+  previewUrl?: string
+  /** 本地图片项 id，用于上传状态回写 */
+  uploadId?: string
+  uploadStatus?: AttachmentStatus
+}
+
 interface UiMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
-  attachment?: { name: string; sizeLabel: string }
+  attachment?: UiAttachment
   cards?: UiCard[]
   /** 图模式下未确认草稿的 thread id，confirm 时走 resume */
   threadId?: string
@@ -534,6 +586,8 @@ interface UiMessage {
 }
 
 const ACCEPT_EXTS = ['.txt', '.md', '.json', '.pdf', '.doc', '.docx']
+/** 文件选择框同时允许文档与图片 */
+const FILE_INPUT_ACCEPT = `${ACCEPT_EXTS.join(',')},${IMAGE_ACCEPT}`
 
 /** 刷新后恢复未确认草稿：只保存最近一个 thread */
 const PENDING_EXTRACT_KEY = 'ai-study:pending-extract'
@@ -687,8 +741,17 @@ const ensureSession = async (title: string): Promise<string> => {
   return session.id
 }
 
-const persistMessage = async (sid: string, role: 'user' | 'assistant', content: string) => {
-  await apiPost<SessionMessage>(`/api/sessions/${sid}/messages`, { role, content })
+const persistMessage = async (
+  sid: string,
+  role: 'user' | 'assistant',
+  content: string,
+  metadata?: Record<string, unknown>,
+) => {
+  await apiPost<SessionMessage>(`/api/sessions/${sid}/messages`, {
+    role,
+    content,
+    ...(metadata ? { metadata } : {}),
+  })
 }
 
 const startNewChat = () => {
@@ -696,6 +759,7 @@ const startNewChat = () => {
   messages.value = []
   input.value = ''
   uploads.value = []
+  imageUpload.reset()
   pendingPlan.value = null
   localStorage.removeItem(PENDING_PLAN_KEY)
   nextTick(autoGrow)
@@ -721,12 +785,25 @@ const loadLatestSession = async () => {
       .filter((message) => message.role === 'user' || message.role === 'assistant')
       .map((message) => {
         const meta = parseMeta(message.metadata)
-        const upload = /^上传文档[：:]\s*(.+)$/.exec(message.content)
+        const upload = /^上传(?:文档|图片)[：:]\s*(.+)$/.exec(message.content)
+        const saved = meta.attachment as Record<string, unknown> | undefined
+        let attachment: UiAttachment | undefined
+        if (saved?.kind === 'image' && typeof saved.documentId === 'string') {
+          attachment = {
+            kind: 'image',
+            name: String(saved.name ?? upload?.[1] ?? '图片'),
+            sizeLabel: formatSize(Number(saved.size ?? 0)),
+            documentId: saved.documentId,
+            uploadStatus: 'ready',
+          }
+        } else if (upload) {
+          attachment = { kind: 'file', name: upload[1], sizeLabel: '' }
+        }
         return {
           id: message.id,
           role: message.role as 'user' | 'assistant',
-          content: upload ? '' : message.content,
-          attachment: upload ? { name: upload[1], sizeLabel: '' } : undefined,
+          content: attachment ? '' : message.content,
+          attachment,
           citations: message.citations ?? undefined,
           missing: Array.isArray(meta.missing) ? (meta.missing as string[]) : [],
           degraded: meta.degraded === true,
@@ -783,6 +860,85 @@ const waitForDocument = async (id: string): Promise<DocumentRow | null> => {
     }
   }
   return null
+}
+
+// ── 图片上传（粘贴 / 选择 / 拖拽） ───────────────────
+
+const bffBase = (): string => String(useRuntimeConfig().public.bffUrl ?? '').replace(/\/$/, '')
+
+/** 图片气泡地址：优先本地预览，刷新后走鉴权读图接口 */
+const attachmentSrc = (attachment: UiAttachment): string =>
+  attachment.previewUrl ||
+  (attachment.documentId ? `${bffBase()}/api/documents/${attachment.documentId}/file` : '')
+
+const openAttachment = (attachment: UiAttachment) => {
+  const src = attachmentSrc(attachment)
+  if (src) window.open(src, '_blank', 'noopener')
+}
+
+const findMessageByUpload = (uploadId: string): UiMessage | undefined =>
+  messages.value.find((message) => message.attachment?.uploadId === uploadId)
+
+const imageUpload = useImageUpload({
+  maxCount: 3,
+  maxSizeMB: 10,
+  onError: (message) => {
+    messages.value.push({ id: uid(), role: 'assistant', content: '', error: message })
+    void scrollToBottom()
+  },
+  onAdded: (item) => {
+    messages.value.push({
+      id: uid(),
+      role: 'user',
+      content: '',
+      attachment: {
+        kind: 'image',
+        name: item.name,
+        sizeLabel: formatSize(item.size),
+        previewUrl: item.previewUrl,
+        uploadId: item.id,
+        uploadStatus: 'uploading',
+      },
+    })
+    void scrollToBottom()
+  },
+  onUploaded: (item) => {
+    const message = findMessageByUpload(item.id)
+    if (message?.attachment) message.attachment.uploadStatus = 'processing'
+    void (async () => {
+      const sid = await ensureSession(`图片 ${item.name}`)
+      // content 不能为空（会话消息校验 min(1)），用固定前缀兼容旧历史的还原逻辑
+      await persistMessage(sid, 'user', `上传图片：${item.name}`, {
+        attachment: {
+          kind: 'image',
+          documentId: item.documentId,
+          name: item.name,
+          size: item.size,
+        },
+      })
+    })().catch(() => {
+      /* 会话持久化失败不阻塞上传 */
+    })
+  },
+  onSettled: (item) => {
+    const message = findMessageByUpload(item.id)
+    if (message?.attachment) message.attachment.uploadStatus = item.status
+    if (item.status === 'failed') {
+      messages.value.push({
+        id: uid(),
+        role: 'assistant',
+        content: '',
+        error: `《${item.name}》图片识别失败：${item.error || '请稍后重试'}`,
+      })
+    }
+    void scrollToBottom()
+  },
+})
+
+/** 输入框粘贴：剪切板里有图片时交给 hook，纯文本粘贴不受影响 */
+const onPaste = (event: ClipboardEvent) => {
+  if (!imageUpload.handlePaste(event)) return
+  nextTick(autoGrow)
 }
 
 const uploadFiles = async (files: File[]) => {
@@ -851,7 +1007,10 @@ const onFileSelect = (event: Event) => {
   const target = event.target as HTMLInputElement
   const files = target.files ? Array.from(target.files) : []
   target.value = ''
-  void uploadFiles(files)
+  const images = files.filter(isImageFile)
+  const documents = files.filter((file) => !isImageFile(file))
+  if (images.length > 0) imageUpload.add(images)
+  if (documents.length > 0) void uploadFiles(documents)
 }
 
 let dragDepth = 0
@@ -863,8 +1022,13 @@ const onDragLeave = () => {
 const onDrop = (event: DragEvent) => {
   dragDepth = 0
   dragging.value = false
-  const files = event.dataTransfer?.files
-  if (files && files.length > 0) void uploadFiles(Array.from(files))
+  const files = Array.from(event.dataTransfer?.files ?? [])
+  if (files.length === 0) return
+  // 图片走后端识别链路，文档走原有解析链路
+  const images = files.filter(isImageFile)
+  const documents = files.filter((file) => !isImageFile(file))
+  if (images.length > 0) imageUpload.add(images)
+  if (documents.length > 0) void uploadFiles(documents)
 }
 
 // ── 发送 ────────────────────────────────────────────

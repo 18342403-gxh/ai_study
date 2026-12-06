@@ -12,7 +12,13 @@
  */
 
 import { contextBridge, ipcRenderer } from 'electron'
-import { DESKTOP, SERVER } from '../shared/ipc-channels.js'
+import { DESKTOP, JOBS, SERVER } from '../shared/ipc-channels.js'
+import type {
+  JobActionResult,
+  JobCollectorState,
+  JobSearchOptions,
+  JobSearchStartResult,
+} from '../shared/jobs.js'
 
 // 暴露到 window.desktop 的类型声明（给渲染进程 TS 用）
 declare global {
@@ -51,6 +57,21 @@ declare global {
       onFileDropped: (listener: (filePaths: string[]) => void) => () => void
       /** 监听主进程推送的事件（如托盘操作） */
       on: (channel: string, listener: (...args: unknown[]) => void) => () => void
+      /** 岗位采集能力（仅桌面端可用） */
+      jobs: {
+        /** 开始采集；立即返回 runId，进度通过 onStatus 推送 */
+        startSearch: (options: JobSearchOptions) => Promise<JobSearchStartResult>
+        /** 停止当前采集 */
+        stopSearch: () => Promise<JobActionResult>
+        /** 打开 BOSS 登录窗口 */
+        openLogin: () => Promise<JobActionResult>
+        /** 处理完登录/验证码后继续 */
+        resume: () => Promise<JobActionResult>
+        /** 查询当前采集状态（用于页面刷新后恢复展示） */
+        getState: () => Promise<JobCollectorState>
+        /** 订阅采集进度；返回取消订阅函数 */
+        onStatus: (listener: (state: JobCollectorState) => void) => () => void
+      }
     }
   }
 }
@@ -87,6 +108,25 @@ contextBridge.exposeInMainWorld('desktop', {
     const handler = (_evt: unknown, ...args: unknown[]) => listener(...args)
     ipcRenderer.on(channel, handler)
     return () => ipcRenderer.removeListener(channel, handler)
+  },
+
+  jobs: {
+    startSearch: (options: JobSearchOptions) =>
+      ipcRenderer.invoke(JOBS.START_SEARCH, options) as Promise<JobSearchStartResult>,
+
+    stopSearch: () => ipcRenderer.invoke(JOBS.STOP_SEARCH) as Promise<JobActionResult>,
+
+    openLogin: () => ipcRenderer.invoke(JOBS.OPEN_LOGIN) as Promise<JobActionResult>,
+
+    resume: () => ipcRenderer.invoke(JOBS.RESUME) as Promise<JobActionResult>,
+
+    getState: () => ipcRenderer.invoke(JOBS.GET_STATE) as Promise<JobCollectorState>,
+
+    onStatus: (listener: (state: JobCollectorState) => void) => {
+      const handler = (_evt: unknown, state: JobCollectorState) => listener(state)
+      ipcRenderer.on(JOBS.STATUS, handler)
+      return () => ipcRenderer.removeListener(JOBS.STATUS, handler)
+    },
   },
 })
 

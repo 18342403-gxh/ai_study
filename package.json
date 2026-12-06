@@ -15,17 +15,20 @@
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint \"{apps,packages}/**/*.{ts,tsx,vue}\"",
     "format": "prettier --write \"{apps,packages}/**/*.{ts,tsx,vue,md,json}\"",
+    "format:check": "prettier --check \"{apps,packages}/**/*.{ts,tsx,vue,md,json}\"",
+    "verify": "pnpm typecheck && pnpm lint && pnpm format:check",
+    "verify:full": "pnpm verify && pnpm --filter @ai-study/server test",
     "check:readme": "node scripts/check-readme-needs-update.mjs",
     "prepare": "husky",
     "lint-staged": "lint-staged"
   },
   "lint-staged": {
     "apps/**/*.{ts,tsx,vue}": [
-      "eslint --fix --max-warnings 9999",
+      "eslint --fix",
       "prettier --write"
     ],
     "packages/**/*.{ts,tsx,vue}": [
-      "eslint --fix --max-warnings 9999",
+      "eslint --fix",
       "prettier --write"
     ],
     "*.{md,json,css,html}": [
